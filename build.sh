@@ -5,8 +5,13 @@
 #   ./build.sh arm64           # only Apple Silicon
 #   ./build.sh x86_64          # only Intel
 #   ./build.sh universal       # both + a combined universal app in dist/universal
+#   ./build.sh --release       # Developer ID signed, notarized and stapled (combines with the above)
 #
 # Requires the Xcode Command Line Tools:  xcode-select --install
+#
+# --release needs a "Developer ID Application" certificate (override with SIGN_ID=...) and a notarytool
+# keychain profile (default "notary", override with NOTARY_PROFILE=...), created once with:
+#   xcrun notarytool store-credentials notary --apple-id <apple id> --team-id <team id>
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -31,14 +36,38 @@ LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchS
 
 ARCHS=()
 UNIVERSAL=0
-if [ $# -eq 0 ]; then ARCHS=(arm64 x86_64); fi
+RELEASE=0
 for a in "$@"; do
     case "$a" in
         arm64|x86_64) ARCHS+=("$a") ;;
         universal)    ARCHS=(arm64 x86_64); UNIVERSAL=1 ;;
+        --release)    RELEASE=1 ;;
         *) echo "unknown argument: $a" >&2; exit 1 ;;
     esac
 done
+if [ ${#ARCHS[@]} -eq 0 ]; then ARCHS=(arm64 x86_64); fi
+
+NOTARY_PROFILE="${NOTARY_PROFILE:-notary}"
+if [ "$RELEASE" -eq 1 ]; then
+    SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')}"
+    [ -n "$SIGN_ID" ] || { echo "error: no Developer ID Application certificate found" >&2; exit 1; }
+fi
+
+notarize() {      # $1 = app bundle
+    local zip=".build/notarize.zip" out id
+    rm -f "$zip"
+    ditto -c -k --keepParent "$1" "$zip"
+    echo "==> Notarizing $1"
+    out="$(xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1)" || true
+    echo "$out"
+    if ! grep -q 'status: Accepted' <<<"$out"; then
+        id="$(awk '/ id: / {print $2; exit}' <<<"$out")"
+        [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+        echo "error: notarization failed" >&2
+        exit 1
+    fi
+    xcrun stapler staple "$1"
+}
 
 make_bundle() {   # $1 = output folder name, $2 = binary
     local out="dist/$1"
@@ -49,7 +78,13 @@ make_bundle() {   # $1 = output folder name, $2 = binary
     cp "$RES/Info.plist" "$app/Contents/Info.plist"
     cp "$ICON" "$app/Contents/Resources/AppIcon.icns"
     printf 'APPL????' > "$app/Contents/PkgInfo"
-    codesign --force --sign - --timestamp=none "$app"        # ad-hoc signature (required on arm64)
+    if [ "$RELEASE" -eq 1 ]; then
+        codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$app"
+        codesign --verify --strict "$app"
+        notarize "$app"
+    else
+        codesign --force --sign - --timestamp=none "$app"    # ad-hoc signature (required on arm64)
+    fi
     touch "$app"                                              # refresh Finder icon cache
     [ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$app" >/dev/null 2>&1 || true
     (cd "$out" && rm -f "../$APP-$1.zip" && ditto -c -k --keepParent "$APP.app" "../$APP-$1.zip")

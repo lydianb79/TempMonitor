@@ -28,12 +28,7 @@ Get the latest version from the [**Releases**](https://github.com/lydianb79/Temp
 
 Unzip it and drag **TempMonitor.app** into Applications. It requires **macOS 12 Monterey or later**.
 
-The app is ad-hoc signed and not notarized by Apple. The first time you open it, right-click it and choose
-**Open**, or run:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/TempMonitor.app
-```
+Since version 1.2 the app is signed with a Developer ID and notarized by Apple, so it opens normally.
 
 Not sure which one you need? Apple menu → **About This Mac**: "Chip: Apple M…" means Apple Silicon,
 "Processor: Intel…" means Intel.
@@ -121,9 +116,13 @@ open in Terminal.
 `release.sh` uploads the built zips as a GitHub release, with release notes and SHA-256 checksums:
 
 ```bash
-bash build.sh
-bash release.sh 1.1        # creates tag v1.1 and the release "TempMonitor 1.1"
+bash build.sh --release    # builds, signs with Developer ID, notarizes and staples
+bash release.sh            # creates the tag and release for the version in Resources/Info.plist
 ```
+
+Raise `CFBundleShortVersionString` and `CFBundleVersion` in `Resources/Info.plist` first, and push the commit
+before running `release.sh`. Signing needs a "Developer ID Application" certificate and a notarytool keychain
+profile named `notary` (`xcrun notarytool store-credentials notary`).
 
 It needs the [GitHub CLI](https://cli.github.com) (`brew install gh`), logged in with access to create
 releases. Use `gh auth login --web`, or a token with **Contents: Read and write** (fine-grained) or
